@@ -1,4 +1,4 @@
-"""Desk bag hook, size S (10-40 mm desk): C-clamp, J-hook, printed thumb screw and square nut.
+"""Desk bag hook, size S (10-40 mm desk) or L (40-70 mm desk): C-clamp, J-hook, printed thumb screw and square nut.
 
 All three parts are printed. The square nut drops into a pocket in the lower jaw
 from the top print face; the screw goes up through the jaw slot into the nut and
@@ -8,14 +8,19 @@ Clamp is built in print orientation: the side profile lies on the bed (z = 0) an
 extruded W in +Z. In use, +Y is up and the desk is on the +X side of the spine.
 Screw prints knob down, nut prints flat.
 
-Run `flatpak run --command=FreeCADCmd org.freecad.FreeCAD "$PWD/build.FCMacro"`,
+Run `flatpak run [--env=BAG_HOOK_SIZE=L] --command=FreeCADCmd org.freecad.FreeCAD "$PWD/build.FCMacro"`,
 or `execute_file` in the GUI to see the assembly. Units are millimetres.
 """
 import math
 import os
 from pathlib import Path
 
-DESK = (10.0, 40.0)  # Desk thickness range, from the reference sheet (size S).
+# Desk thickness range per size. S from the reference sheet; L for a 70 mm desk.
+# Both span 30 mm, the reach of THREAD_L.
+SIZES = {"S": (10.0, 40.0), "L": (40.0, 70.0)}
+SIZE = os.environ.get("BAG_HOOK_SIZE", "S")
+DESK = SIZES[SIZE]
+NAME = f"bag-hook-{SIZE}"
 W = 26.0  # Part width (print height). From the reference thumbnail.
 T = 7.0  # Spine and arm wall. ASSUMED 5 kg bag at 21 mm lever: ~5 MPa in the spine.
 TOP_JAW = 40.0  # Top jaw reach onto the desk.
@@ -46,7 +51,7 @@ FLANK = 45.0  # Flank angle from the print plane.
 DEPTH = 1.1  # Tooth height.
 CREST = 0.3  # Flat on the tooth tip.
 FIT = 0.2  # FDM radial clearance, nut thread over screw thread.
-THREAD_L = 52.0  # Reaches a 10 mm desk; still in the nut on a 40 mm desk.
+THREAD_L = 52.0  # Reaches the thinnest desk; still in the nut on the thickest (30 mm span).
 KNOB_D = 34.0
 KNOB_H = 12.0
 # Diamond knurl, like a machined jig knob: pyramids on a lattice, KNURL_N around and
@@ -323,11 +328,11 @@ def export(doc, shapes):
 
     OUT.mkdir(exist_ok=True)
     doc.recompute()
-    tmp = OUT / "bag-hook-S.tmp.FCStd"
+    tmp = OUT / f"{NAME}.tmp.FCStd"
     doc.saveAs(str(tmp))
-    os.replace(tmp, OUT / "bag-hook-S.FCStd")
+    os.replace(tmp, OUT / f"{NAME}.FCStd")
     for name, s in shapes.items():
-        base = OUT / f"bag-hook-S-{name}"
+        base = OUT / f"{NAME}-{name}"
         mesh = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.2, Relative=False)
         for ext, write in [(".step", s.exportStep), (".stl", mesh.write)]:
             tmp = str(base) + ".tmp" + ext
@@ -342,14 +347,15 @@ def main():
 
     c, s, n = clamp(), screw(), nut()
     check(c, s, n)
-    if "BagHookS" in App.listDocuments():
-        App.closeDocument("BagHookS")
-    doc = App.newDocument("BagHookS")
-    sc, nc = placed(s, n, 25.0)
+    doc_name = f"BagHook{SIZE}"
+    if doc_name in App.listDocuments():
+        App.closeDocument(doc_name)
+    doc = App.newDocument(doc_name)
+    sc, nc = placed(s, n, sum(DESK) / 2)
     for name, sh in [("Clamp", c), ("Screw", sc), ("Nut", nc)]:
         doc.addObject("Part::Feature", name).Shape = sh
     export(doc, {"clamp": c, "screw": s, "nut": n})
-    # Assembly in the use pose (+Z up, 25 mm desk), for the README picture only.
+    # Assembly in the use pose (+Z up, mid-range desk), for the README picture only.
     import Mesh
     import MeshPart
 
@@ -359,8 +365,8 @@ def main():
         x = sh.copy()
         x.transformShape(rot.toMatrix())
         asm.addMesh(MeshPart.meshFromShape(Shape=x, LinearDeflection=0.05, AngularDeflection=0.2, Relative=False))
-    asm.write(str(OUT / "bag-hook-S-assembly.stl"))
-    print("PASS: bag-hook-S build")
+    asm.write(str(OUT / f"{NAME}-assembly.stl"))
+    print(f"PASS: {NAME} build")
 
 
 main()
