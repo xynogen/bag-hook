@@ -1,0 +1,72 @@
+name: Build
+
+# Every push and PR: build and check the model from build.FCMacro, export the STLs.
+# A v* tag also publishes them as a GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # gh release create
+
+env:
+  FREECAD_VERSION: "1.1.4"  # Same version the model is built with locally.
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache FreeCAD
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/freecad
+          key: freecad-${{ env.FREECAD_VERSION }}
+
+      - name: Install FreeCAD AppImage
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/freecad.AppImage \
+            "https://github.com/FreeCAD/FreeCAD/releases/download/${FREECAD_VERSION}/FreeCAD_${FREECAD_VERSION}-Linux-x86_64-py311.AppImage"
+          chmod +x /tmp/freecad.AppImage
+          cd ~ && /tmp/freecad.AppImage --appimage-extract > /dev/null
+          mv squashfs-root ~/freecad
+
+      - name: Build and check model
+        env:
+          QT_QPA_PLATFORM: offscreen  # Headless Qt, no X server needed.
+        run: |
+          set -euo pipefail
+          # The bundled freecadcmd finds its libs via $ORIGIN; no AppRun needed.
+          FREECADCMD=$(find ~/freecad -type f -name freecadcmd | head -1)
+          test -x "$FREECADCMD"
+          "$FREECADCMD" "$PWD/build.FCMacro" 2>&1 | tee build.log | grep -a PASS
+          # FreeCADCmd exits 0 even when the macro raises: require the final PASS line.
+          grep -aq "PASS: bag-hook-S build" build.log
+          ls -l out
+
+      - name: Render preview
+        run: python3 render.py out/bag-hook-S-assembly.stl 75
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bag-hook
+          path: out/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            out/bag-hook-S-clamp.stl out/bag-hook-S-screw.stl out/bag-hook-S-nut.stl \
+            out/bag-hook-S-clamp.step out/bag-hook-S-screw.step out/bag-hook-S-nut.step \
+            out/bag-hook-S.FCStd \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Desk bag hook for 10-40 mm desks. Print bag-hook-S-nut.stl and bag-hook-S-screw.stl first to test the thread, then bag-hook-S-clamp.stl. All STLs are in print orientation, PLA, support OFF, 4-5 walls. STEP for exchange, FCStd for editing. Built by CI from build.FCMacro with FreeCAD ${FREECAD_VERSION}."

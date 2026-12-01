@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.FCBak
+*.FCStd
+*.FCStd1
+*.stl
+*.step
+*.3mf
+out/
+build.log
+# Local agent and tool state, not project configuration.
+.pi/
+# Reference images pasted from a product listing, not redistributable.
+/Pasted Image*.png

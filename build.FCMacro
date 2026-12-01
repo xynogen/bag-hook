@@ -1,0 +1,366 @@
+"""Desk bag hook, size S (10-40 mm desk): C-clamp, J-hook, printed thumb screw and square nut.
+
+All three parts are printed. The square nut drops into a pocket in the lower jaw
+from the top print face; the screw goes up through the jaw slot into the nut and
+presses on the desk underside.
+
+Clamp is built in print orientation: the side profile lies on the bed (z = 0) and is
+extruded W in +Z. In use, +Y is up and the desk is on the +X side of the spine.
+Screw prints knob down, nut prints flat.
+
+Run `flatpak run --command=FreeCADCmd org.freecad.FreeCAD "$PWD/build.FCMacro"`,
+or `execute_file` in the GUI to see the assembly. Units are millimetres.
+"""
+import math
+import os
+from pathlib import Path
+
+DESK = (10.0, 40.0)  # Desk thickness range, from the reference sheet (size S).
+W = 26.0  # Part width (print height). From the reference thumbnail.
+T = 7.0  # Spine and arm wall. ASSUMED 5 kg bag at 21 mm lever: ~5 MPa in the spine.
+TOP_JAW = 40.0  # Top jaw reach onto the desk.
+LOW_JAW = 36.0  # Lower jaw reach under the desk.
+SCREW_X = 22.0  # Screw axis, measured from the desk edge (x = 0).
+GAP = DESK[1] + 2.0  # Jaw gap: 2 mm over the largest desk so it still slides in.
+DROP = 18.0  # Spine below the lower jaw before the hook turns.
+HOOK_R = 15.0  # Inner hook radius: a 30 mm wide strap seat.
+TIP = 22.0  # Hook tip height above the arc centre.
+R_OUT = 1.5  # Convex profile corners (vertical edges in print).
+R_IN = 4.0  # Concave profile corners: jaw roots carry the clamp load.
+BED_CHAMFER = 0.6  # Bed and top faces, against elephant's foot.
+
+# Edge ribs on the outside of the spine and the top jaw: a channel section, deeper in the
+# bending plane (I = b*h^3/12). One rib on the bed face; the top rib has a 45 deg
+# underside so it prints without support. Desk side and hook seat stay clear.
+RIB_D = 6.0  # Rib depth out from the wall.
+RIB_T = 3.0  # Rib thickness (print Z), 7+ lines of a 0.4 mm nozzle.
+RIB_O = 2.0  # Rib overlap into the wall, so it fuses past the R_OUT corner.
+RIB_END = TOP_JAW - 4.0  # Top-jaw rib ends here, short of the jaw tip.
+
+# Printed thread: 14 mm, pitch 3.5, 45 deg flanks (90 deg included), truncated.
+# 45 deg from the bed, so the tooth undersides print without support when the screw
+# stands upright. ASSUMED: not a standard. Test-fit the nut before the clamp.
+D = 14.0
+P = 3.5  # Coarse enough that the nut's widened tap tooth still fits in one pitch.
+FLANK = 45.0  # Flank angle from the print plane.
+DEPTH = 1.1  # Tooth height.
+CREST = 0.3  # Flat on the tooth tip.
+FIT = 0.2  # FDM radial clearance, nut thread over screw thread.
+THREAD_L = 52.0  # Reaches a 10 mm desk; still in the nut on a 40 mm desk.
+KNOB_D = 34.0
+KNOB_H = 12.0
+# Diamond knurl, like a machined jig knob: pyramids on a lattice, KNURL_N around and
+# KNURL_ROWS half-steps up. Steepest down-facing facet 27 deg from vertical: no support.
+KNURL_N = 40  # Pyramids around: 2.7 mm pitch on a 34 mm knob.
+KNURL_ROWS = 8  # Half-steps over KNOB_H: 3 mm tall diamonds.
+KNURL_DEPTH = 1.0  # Apex to valley, radial.
+KNOB_CHAMFER = 1.5  # 45 deg chamfer on both knob edges (bed side and top).
+KNOB_BAND = 2.0  # Smooth band at both ends of the knurl: the chamfers cut it, not the knurl tips.
+
+NUT_AF = 20.0  # Square nut side.
+NUT_H = 10.0  # ~3 threads engaged at P 3.5; the jaw pocket caps it at 10.7.
+NUT_POCKET = 0.15  # Per side, so the nut drops in but does not spin.
+NUT_FLOOR = 4.0  # Jaw wall under the nut: the clamp reaction pushes the nut onto it.
+J = 18.0  # Lower jaw thickness: floor + nut pocket + 3.6 top wall.
+SCREW_SLOT = D + 2 * 0.3  # Screw passage in the jaw, open on the print top face.
+
+DIR = Path(__file__).resolve().parent
+OUT = DIR / "out"
+TANF = 1 / math.tan(math.radians(FLANK))  # Axial run per mm of tooth height.
+MATERIAL = "PLA, 0.4 mm nozzle"
+
+
+def V(*a):
+    import FreeCAD as App
+
+    return App.Vector(*a)
+
+
+def thread(r_root, length, crest, depth=DEPTH):
+    """Threaded rod along +Z, z = 0..length: core of radius r_root plus a swept tooth."""
+    import Part
+
+    root = crest + 2 * depth * TANF
+    o = 0.2  # Tooth sinks into the core so the fuse is clean.
+    ro = root + 2 * o * TANF
+    assert ro < P, f"tooth {ro:.2f} mm wide does not fit in pitch {P:g}"
+    z0 = -P
+    prof = Part.makePolygon([
+        V(r_root - o, 0, z0 - ro / 2), V(r_root + depth, 0, z0 - crest / 2),
+        V(r_root + depth, 0, z0 + crest / 2), V(r_root - o, 0, z0 + ro / 2), V(r_root - o, 0, z0 - ro / 2),
+    ])
+    helix = Part.makeHelix(P, length + 2 * P, r_root - o)
+    helix.translate(V(0, 0, z0))
+    tooth = Part.Wire(helix).makePipeShell([prof], True, True)
+    rod = Part.makeCylinder(r_root, length + 2 * P, V(0, 0, z0)).fuse(tooth)
+    return rod.common(Part.makeCylinder(r_root + depth + 1, length)).removeSplitter()
+
+
+def screw():
+    """Knob on the bed (z = 0..KNOB_H), thread above it."""
+    import Part
+
+    r_root = D / 2 - DEPTH
+    t = thread(r_root, THREAD_L, CREST)
+    t.translate(V(0, 0, KNOB_H))
+    top = KNOB_H + THREAD_L
+    # 45 deg lead-in, 1 mm into the root. The cone must start outside the crest: a cone
+    # edge lying on the crest cylinder gives a mesh that is not closed.
+    r0 = D / 2 + 1.0
+    h = r0 - (r_root - 1.0)
+    trim = Part.makeCylinder(D, top - h).fuse(Part.makeCone(r0, r0 - h, h, V(0, 0, top - h)))
+    t = t.common(trim).copy()
+    t.fix(1e-3, 1e-3, 1e-2)  # OCCT leaves bad tolerances where the cone meets the helix sweep.
+    # Smooth bands at both ends, so the chamfers cut a plain cylinder, not knurl tips
+    # (those left sharp points at the edges). Core profile, revolved: bed chamfer,
+    # bottom band, valley core, 45 deg ramp back out (no overhang), top band, top chamfer.
+    r, d, c = KNOB_D / 2, KNURL_DEPTH, KNOB_CHAMFER
+    zb, zt = KNOB_BAND, KNOB_H - KNOB_BAND  # Knurl runs between the bands.
+    pts = [
+        V(0, 0, 0), V(r - c, 0, 0), V(r, 0, c), V(r, 0, zb), V(r - d, 0, zb), V(r - d, 0, zt - d),
+        V(r, 0, zt), V(r, 0, KNOB_H - c), V(r - c, 0, KNOB_H), V(0, 0, KNOB_H), V(0, 0, 0),
+    ]
+    core = Part.Face(Part.makePolygon(pts)).revolve(V(0, 0, 0), V(0, 0, 1), 360)
+    knob = knurl(r, KNOB_H).common(Part.makeCylinder(r + 1, zt - zb, V(0, 0, zb))).fuse(core)
+    return knob.fuse(t).removeSplitter()
+
+
+def knurl(r, h):
+    """Diamond-knurled cylinder, z = 0..h, built as a closed triangle mesh then a solid.
+
+    Lattice point (i, j): i + j even is a pyramid apex at radius r, odd a valley at
+    r - KNURL_DEPTH. Each lattice square splits along its valley diagonal.
+    """
+    import Mesh
+    import Part
+
+    n2 = 2 * KNURL_N
+
+    def p(i, j):
+        rr = r if (i + j) % 2 == 0 else r - KNURL_DEPTH
+        a = 2 * math.pi * i / n2
+        return (rr * math.cos(a), rr * math.sin(a), h * j / KNURL_ROWS)
+
+    tris = []
+    for j in range(KNURL_ROWS):
+        for i in range(n2):
+            a, b = p(i, j), p((i + 1) % n2, j)
+            c, d = p((i + 1) % n2, j + 1), p(i, j + 1)
+            tris += [(a, b, d), (b, c, d)] if (i + j) % 2 == 0 else [(a, b, c), (a, c, d)]
+    for j, top in ((0, False), (KNURL_ROWS, True)):
+        ring = [p(i, j) for i in range(n2)]
+        ctr = (0.0, 0.0, h * j / KNURL_ROWS)
+        for i in range(n2):
+            q, w = ring[i], ring[(i + 1) % n2]
+            tris.append((ctr, q, w) if top else (ctr, w, q))
+    m = Mesh.Mesh(tris)
+    m.harmonizeNormals()
+    if m.Volume < 0:
+        m.flipNormals()
+    assert m.isSolid(), "knurl mesh not closed"
+    sh = Part.Shape()
+    sh.makeShapeFromMesh(m.Topology, 0.01)
+    return Part.makeSolid(Part.makeShell(sh.Faces)).removeSplitter()
+
+
+def nut():
+    """Square nut flat on the bed, axis +Z at the origin, z = 0..NUT_H."""
+    import Part
+
+    r_root = D / 2 - DEPTH + FIT
+    tap = thread(r_root, NUT_H + 2 * P, CREST + 2 * FIT)  # 0.2 mm axial gap each flank.
+    tap.translate(V(0, 0, -P))
+    lead = 0.8  # Lead-in chamfer at both ends.
+    r_out = D / 2 + FIT
+    tap = tap.fuse([
+        Part.makeCone(r_out + lead, r_out - 1, lead + 1, V(0, 0, -0.01)),
+        Part.makeCone(r_out - 1, r_out + lead, lead + 1, V(0, 0, NUT_H - lead - 1 + 0.01)),
+    ])
+    body = Part.makeBox(NUT_AF, NUT_AF, NUT_H, V(-NUT_AF / 2, -NUT_AF / 2, 0))
+    n = body.cut(tap).copy()
+    n.fix(1e-3, 1e-3, 1e-2)  # OCCT leaves bad tolerances where the helix sweep meets the box.
+    return n
+
+
+def profile():
+    """Clamp side profile in the XY plane: jaws, spine and J-hook, corners rounded."""
+    import Part
+
+    bottom = -J - DROP  # Hook arc centre height.
+    cx = -T - HOOK_R  # Hook arc centre: inner radius touches the spine inner face.
+
+    def box(x0, y0, x1, y1):
+        return Part.Face(Part.makePolygon([V(x0, y0, 0), V(x1, y0, 0), V(x1, y1, 0), V(x0, y1, 0), V(x0, y0, 0)]))
+
+    parts = [
+        box(-T, bottom, 0, GAP + T),  # Spine.
+        box(-T, GAP, TOP_JAW, GAP + T),  # Top jaw.
+        box(-T, -J, LOW_JAW, 0),  # Lower jaw.
+        box(cx - HOOK_R - T, bottom, cx - HOOK_R, bottom + TIP),  # Hook tip leg.
+    ]
+    ring = Part.Face(Part.Wire(Part.makeCircle(HOOK_R + T, V(cx, bottom, 0))))
+    ring = ring.cut(Part.Face(Part.Wire(Part.makeCircle(HOOK_R, V(cx, bottom, 0)))))
+    ring = ring.common(box(cx - HOOK_R - T - 1, bottom - HOOK_R - T - 1, cx + HOOK_R + T + 1, bottom))
+    # Faces do not merge on fuse; fuse thin slabs and take the bottom face.
+    slab = parts[0].extrude(V(0, 0, 1)).fuse([p.extrude(V(0, 0, 1)) for p in parts[1:] + [ring]]).removeSplitter()
+    faces = [x for x in slab.Faces if x.BoundBox.ZLength < 1e-9 and abs(x.BoundBox.ZMin) < 1e-9]
+    assert len(faces) == 1, f"profile has {len(faces)} faces"
+    # Offset round trips round every corner with an arc (join 0).
+    f = faces[0].makeOffset2D(-R_OUT, 0).makeOffset2D(R_OUT, 0)
+    f = f.makeOffset2D(R_IN, 0).makeOffset2D(-R_IN, 0)
+    return f.Faces[0] if hasattr(f, "Faces") else f
+
+
+def pocket():
+    """Screw slot plus square-nut pocket, both open on the print top face: no overhang."""
+    import Part
+
+    zc = W / 2
+    hole = Part.makeCylinder(SCREW_SLOT / 2, J + 2, V(SCREW_X, -J - 1, zc), V(0, 1, 0))
+    slot = Part.makeBox(SCREW_SLOT, J + 2, W, V(SCREW_X - SCREW_SLOT / 2, -J - 1, zc))
+    a = NUT_AF + 2 * NUT_POCKET
+    nut_slot = Part.makeBox(a, NUT_H + 2 * NUT_POCKET, W, V(SCREW_X - a / 2, -J + NUT_FLOOR, zc - a / 2))
+    return hole.fuse([slot, nut_slot])
+
+
+def ribs():
+    """Flanges on both side faces, along the spine outer face and the top-jaw outer face.
+
+    Two straight prisms with the same trapezoid section; they overlap in the corner.
+    (A swept L path left a zero-length edge that gmsh could not mesh.)
+    Underside is 45 deg, so the upper flange prints without support; mirrored to the bed side.
+    """
+    import Part
+
+    y0 = -J  # Start level with the lower jaw: the clamp preload bends the spine above it.
+    top_y = GAP + T
+    zt, z1, z2 = W, W - RIB_T, W - RIB_T - RIB_D - RIB_O
+    xo, xi = -T - RIB_D, -T + RIB_O  # Spine rib: outer and inner (overlap) x.
+    yo, yi = top_y + RIB_D, top_y - RIB_O  # Jaw rib: outer and inner y.
+    spine = Part.Face(Part.makePolygon([V(xi, y0, zt), V(xo, y0, zt), V(xo, y0, z1), V(xi, y0, z2), V(xi, y0, zt)]))
+    spine = spine.extrude(V(0, yo - y0, 0))
+    jaw = Part.Face(Part.makePolygon([V(xo, yi, zt), V(xo, yo, zt), V(xo, yo, z1), V(xo, yi, z2), V(xo, yi, zt)]))
+    jaw = jaw.extrude(V(RIB_END - xo, 0, 0))
+    top = spine.fuse(jaw).removeSplitter()
+    assert top.isValid() and len(top.Solids) == 1, "rib fuse failed"
+    bot = top.mirror(V(0, 0, W / 2), V(0, 0, 1))
+    return top.fuse(bot)
+
+
+def clamp(with_ribs=False):  # FEA: ribs raised peak stress, so they stay off.
+    s = profile().extrude(V(0, 0, W))
+    if with_ribs:
+        s = s.fuse(ribs())
+    s = s.cut(pocket()).removeSplitter()
+    bed = [e for e in s.Edges if e.BoundBox.ZLength < 1e-6 and (e.BoundBox.ZMax < 1e-6 or e.BoundBox.ZMin > W - 1e-6)]
+    return s.makeChamfer(BED_CHAMFER, bed)
+
+
+def placed(screw_s, nut_s, desk):
+    """Screw and nut moved into the clamp frame, screw tip touching a desk `desk` thick."""
+    import FreeCAD as App
+
+    y_nut = -J + NUT_FLOOR + NUT_POCKET
+    tip = GAP - desk
+    base = tip - KNOB_H - THREAD_L  # Knob bottom.
+    # Phase the screw thread to the nut thread; moves the tip by < P/2.
+    base = y_nut - round((y_nut - base - KNOB_H) / P) * P - KNOB_H
+    rot = App.Rotation(V(1, 0, 0), -90)  # +Z -> +Y.
+    sc = screw_s.copy()
+    sc.Placement = App.Placement(V(SCREW_X, base, W / 2), rot)
+    nc = nut_s.copy()
+    nc.Placement = App.Placement(V(SCREW_X, y_nut, W / 2), rot)
+    return sc, nc
+
+
+def check(c, s, n):
+    zc = W / 2
+    for name, x in [("clamp", c), ("screw", s), ("nut", n)]:
+        assert x.isValid() and len(x.Solids) == 1, f"{name}: need one valid solid"
+        assert abs(x.optimalBoundingBox().ZMin) < 1e-3, f"{name}: print face must sit on z = 0"
+    bb = c.BoundBox
+    assert abs(bb.ZLength - W) < 1e-6 and abs(bb.YMax - (GAP + T)) < 1e-3 and abs(bb.XMax - TOP_JAW) < 1e-3
+    inside = lambda sh, p: sh.isInside(V(*p), 1e-4, True)
+    assert inside(c, (-T / 2, GAP / 2, zc)), "spine missing"
+    assert inside(c, (TOP_JAW / 2, GAP + T / 2, zc)), "top jaw missing"
+    assert inside(c, (LOW_JAW - 2, -J / 2, 3)), "lower jaw missing"
+    assert inside(c, (SCREW_X, -J + NUT_FLOOR / 2, 3)), "jaw floor missing under the screw"
+    assert not inside(c, (TOP_JAW / 2, GAP / 2, zc)), "desk gap blocked"
+    assert not inside(c, (SCREW_X, -J / 2, zc)), "screw passage missing"
+    assert not inside(c, (SCREW_X + NUT_AF / 2 - 0.3, -J + NUT_FLOOR + NUT_H / 2, zc - NUT_AF / 2 + 0.3)), "nut pocket missing"
+    assert not inside(c, (-T - HOOK_R, -J - DROP, zc)), "hook seat blocked"
+    assert NUT_FLOOR + NUT_H + 2 * NUT_POCKET + 3 <= J, "jaw top wall over the nut under 3 mm"
+    assert zc - NUT_AF / 2 - NUT_POCKET >= 2.5, "pocket wall under the nut under 2.5 mm"
+    assert SCREW_X + NUT_AF / 2 + 2 < LOW_JAW, "pocket breaks the jaw end"
+    # Screw: length, grip notch, thread core.
+    assert abs(s.optimalBoundingBox().ZLength - KNOB_H - THREAD_L) < 1e-2, "screw length"
+    zj = KNOB_H * 4 / KNURL_ROWS  # Lattice row 4: apex at i = 0, valley at i = 1.
+    a = math.pi / KNURL_N
+    rv = KNOB_D / 2 - KNURL_DEPTH / 2
+    assert inside(s, (KNOB_D / 2 - 0.2, 0, zj)), "knurl apex missing"
+    assert not inside(s, (rv * math.cos(a), rv * math.sin(a), zj)), "knurl valley missing"
+    assert inside(s, (0, 0, KNOB_H + THREAD_L / 2)), "thread core missing"
+    # Nut: bore free, wall solid.
+    assert not inside(n, (0, 0, NUT_H / 2)), "nut bore missing"
+    assert inside(n, (NUT_AF / 2 - 1, 0, NUT_H / 2)), "nut wall missing"
+    # Fit: no overlap at the extreme desks.
+    for desk in DESK:
+        sc, nc = placed(s, n, desk)
+        for a, b, name in [(c, sc, "clamp/screw"), (c, nc, "clamp/nut"), (sc, nc, "screw/nut")]:
+            v = a.common(b).Volume
+            assert v < 1.0, f"{name} overlap {v:.2f} mm^3 at desk {desk:g}"
+        tip = sc.Placement.Base.y + KNOB_H + THREAD_L  # BoundBox includes spline control points.
+        assert abs(tip - (GAP - desk)) <= P / 2 + 1e-6, f"screw tip {tip:.2f} misses the desk at {desk:g}"
+        assert tip - THREAD_L < -J + NUT_FLOOR + NUT_POCKET, f"thread leaves the nut at desk {desk:g}"
+        assert sc.Placement.Base.y + KNOB_H <= -J, f"knob hits the jaw at desk {desk:g}"
+    print(f"PASS: clamp {bb.XLength:.1f} x {bb.YLength:.1f} x {bb.ZLength:.1f} vol {c.Volume:.0f}, "
+          f"screw vol {s.Volume:.0f}, nut vol {n.Volume:.0f} mm^3, desk {DESK[0]:g}-{DESK[1]:g} mm")
+
+
+def export(doc, shapes):
+    import Mesh
+    import MeshPart
+
+    OUT.mkdir(exist_ok=True)
+    doc.recompute()
+    tmp = OUT / "bag-hook-S.tmp.FCStd"
+    doc.saveAs(str(tmp))
+    os.replace(tmp, OUT / "bag-hook-S.FCStd")
+    for name, s in shapes.items():
+        base = OUT / f"bag-hook-S-{name}"
+        mesh = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.2, Relative=False)
+        for ext, write in [(".step", s.exportStep), (".stl", mesh.write)]:
+            tmp = str(base) + ".tmp" + ext
+            write(tmp)
+            os.replace(tmp, str(base) + ext)
+        m = Mesh.Mesh(str(base) + ".stl")
+        assert m.isSolid() and not m.hasNonManifolds(), f"{name}: STL is not a closed manifold"
+
+
+def main():
+    import FreeCAD as App
+
+    c, s, n = clamp(), screw(), nut()
+    check(c, s, n)
+    if "BagHookS" in App.listDocuments():
+        App.closeDocument("BagHookS")
+    doc = App.newDocument("BagHookS")
+    sc, nc = placed(s, n, 25.0)
+    for name, sh in [("Clamp", c), ("Screw", sc), ("Nut", nc)]:
+        doc.addObject("Part::Feature", name).Shape = sh
+    export(doc, {"clamp": c, "screw": s, "nut": n})
+    # Assembly in the use pose (+Z up, 25 mm desk), for the README picture only.
+    import Mesh
+    import MeshPart
+
+    rot = App.Placement(V(0, 0, 0), App.Rotation(V(1, 0, 0), 90))  # Clamp +Y up -> +Z up.
+    asm = Mesh.Mesh()
+    for sh in (c, sc, nc):
+        x = sh.copy()
+        x.transformShape(rot.toMatrix())
+        asm.addMesh(MeshPart.meshFromShape(Shape=x, LinearDeflection=0.05, AngularDeflection=0.2, Relative=False))
+    asm.write(str(OUT / "bag-hook-S-assembly.stl"))
+    print("PASS: bag-hook-S build")
+
+
+main()
