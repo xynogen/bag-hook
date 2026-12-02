@@ -21,17 +21,18 @@ SIZES = {"S": (10.0, 40.0), "L": (40.0, 70.0)}
 SIZE = os.environ.get("BAG_HOOK_SIZE", "S")
 DESK = SIZES[SIZE]
 NAME = f"bag-hook-{SIZE}"
-W = 26.0  # Part width (print height). From the reference thumbnail.
-T = 7.0  # Spine and arm wall. ASSUMED 5 kg bag at 21 mm lever: ~5 MPa in the spine.
-TOP_JAW = 40.0  # Top jaw reach onto the desk.
-LOW_JAW = 36.0  # Lower jaw reach under the desk.
+W = 32.0  # Part width (print height). Beefed up from 26 for the 80 mm jaws.
+T = 10.0  # Spine and arm wall. Beefed up from 7 for the 80 mm jaws (bending ~ T^2).
+TOP_JAW = 80.0  # Top jaw reach onto the desk.
+LOW_JAW = 80.0  # Lower jaw reach under the desk.
 SCREW_X = 22.0  # Screw axis, measured from the desk edge (x = 0).
 GAP = DESK[1] + 2.0  # Jaw gap: 2 mm over the largest desk so it still slides in.
 DROP = 18.0  # Spine below the lower jaw before the hook turns.
 HOOK_R = 15.0  # Inner hook radius: a 30 mm wide strap seat.
 TIP = 22.0  # Hook tip height above the arc centre.
 R_OUT = 1.5  # Convex profile corners (vertical edges in print).
-R_IN = 4.0  # Concave profile corners: jaw roots carry the clamp load.
+R_IN = 6.0  # Concave profile corners: jaw roots carry the clamp load.
+R_TOP = 10.0  # Big outer corner where the spine meets the top jaw (the bend in use).
 BED_CHAMFER = 0.6  # Bed and top faces, against elephant's foot.
 
 # Edge ribs on the outside of the spine and the top jaw: a channel section, deeper in the
@@ -210,6 +211,10 @@ def profile():
     slab = parts[0].extrude(V(0, 0, 1)).fuse([p.extrude(V(0, 0, 1)) for p in parts[1:] + [ring]]).removeSplitter()
     faces = [x for x in slab.Faces if x.BoundBox.ZLength < 1e-9 and abs(x.BoundBox.ZMin) < 1e-9]
     assert len(faces) == 1, f"profile has {len(faces)} faces"
+    # Round the outer spine/top-jaw corner: square corner block minus the quarter disc.
+    top = GAP + T
+    corner = box(-T, top - R_TOP, -T + R_TOP, top).cut(Part.Face(Part.Wire(Part.makeCircle(R_TOP, V(-T + R_TOP, top - R_TOP, 0)))))
+    faces = [faces[0].cut(corner).Faces[0]]
     # Offset round trips round every corner with an arc (join 0).
     f = faces[0].makeOffset2D(-R_OUT, 0).makeOffset2D(R_OUT, 0)
     f = f.makeOffset2D(R_IN, 0).makeOffset2D(-R_IN, 0)
@@ -294,6 +299,8 @@ def check(c, s, n):
     assert not inside(c, (SCREW_X, -J / 2, zc)), "screw passage missing"
     assert not inside(c, (SCREW_X + NUT_AF / 2 - 0.3, -J + NUT_FLOOR + NUT_H / 2, zc - NUT_AF / 2 + 0.3)), "nut pocket missing"
     assert not inside(c, (-T - HOOK_R, -J - DROP, zc)), "hook seat blocked"
+    assert not inside(c, (-T + 1.0, GAP + T - 1.0, zc)), "outer top corner not rounded"
+    assert inside(c, (-T + R_TOP * 0.4, GAP + T - R_TOP * 0.4, zc)), "outer top corner over-cut"
     assert NUT_FLOOR + NUT_H + 2 * NUT_POCKET + 3 <= J, "jaw top wall over the nut under 3 mm"
     assert zc - NUT_AF / 2 - NUT_POCKET >= 2.5, "pocket wall under the nut under 2.5 mm"
     assert SCREW_X + NUT_AF / 2 + 2 < LOW_JAW, "pocket breaks the jaw end"
