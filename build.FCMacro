@@ -73,7 +73,6 @@ SCREW_SLOT = D + 2 * 0.3  # Screw passage in the jaw, open on the print top face
 DIR = Path(__file__).resolve().parent
 OUT = DIR / "out"
 TANF = 1 / math.tan(math.radians(FLANK))  # Axial run per mm of tooth height.
-MATERIAL = "PLA, 0.4 mm nozzle"
 
 
 def V(*a):
