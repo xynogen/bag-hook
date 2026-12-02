@@ -46,9 +46,11 @@ jobs:
           # The bundled freecadcmd finds its libs via $ORIGIN; no AppRun needed.
           FREECADCMD=$(find ~/freecad -type f -name freecadcmd | head -1)
           test -x "$FREECADCMD"
-          "$FREECADCMD" "$PWD/build.FCMacro" 2>&1 | tee build.log | grep -a PASS
-          # FreeCADCmd exits 0 even when the macro raises: require the final PASS line.
-          grep -aq "PASS: bag-hook-S build" build.log
+          for size in S L; do
+            BAG_HOOK_SIZE=$size "$FREECADCMD" "$PWD/build.FCMacro" 2>&1 | tee build-$size.log | grep -a PASS
+            # FreeCADCmd exits 0 even when the macro raises: require the final PASS line.
+            grep -aq "PASS: bag-hook-$size build" build-$size.log
+          done
           ls -l out
 
       - name: Render preview
@@ -64,9 +66,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            out/bag-hook-S-clamp.stl out/bag-hook-S-screw.stl out/bag-hook-S-nut.stl \
-            out/bag-hook-S-clamp.step out/bag-hook-S-screw.step out/bag-hook-S-nut.step \
-            out/bag-hook-S.FCStd \
+          gh release create "$GITHUB_REF_NAME" out/bag-hook-S.3mf out/bag-hook-L.3mf \
             --title "$GITHUB_REF_NAME" \
-            --notes "Desk bag hook for 10-40 mm desks. Print bag-hook-S-nut.stl and bag-hook-S-screw.stl first to test the thread, then bag-hook-S-clamp.stl. All STLs are in print orientation, PLA, support OFF, 4-5 walls. STEP for exchange, FCStd for editing. Built by CI from build.FCMacro with FreeCAD ${FREECAD_VERSION}."
+            --notes "Desk bag hook, one 3MF plate per size: bag-hook-S.3mf for 10-40 mm desks (40 mm jaws), bag-hook-L.3mf for 40-70 mm desks (80 mm jaws). Each plate has the clamp, screw and nut in print orientation. PLA, support OFF, 4-5 walls, 15% infill. Built by CI from build.FCMacro with FreeCAD ${FREECAD_VERSION}."

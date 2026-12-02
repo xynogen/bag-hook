@@ -346,6 +346,27 @@ def export(doc, shapes):
             os.replace(tmp, str(base) + ext)
         m = Mesh.Mesh(str(base) + ".stl")
         assert m.isSolid() and not m.hasNonManifolds(), f"{name}: STL is not a closed manifold"
+    plate_3mf(shapes)
+
+
+def plate_3mf(shapes):
+    """All parts in print orientation on one plate, one object each, as a 3MF for the slicer."""
+    import FreeCAD as App
+    import Mesh
+    import MeshPart
+
+    doc = App.newDocument("Plate")
+    x = 0.0
+    for name, s in shapes.items():
+        bb = s.BoundBox
+        m = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.2, Relative=False)
+        m.translate(x - bb.XMin, -bb.YMin, -bb.ZMin)  # Row along +X, 10 mm apart, on the bed.
+        doc.addObject("Mesh::Feature", name).Mesh = m
+        x += bb.XLength + 10.0
+    tmp = OUT / f"{NAME}.tmp.3mf"
+    Mesh.export(doc.Objects, str(tmp))
+    os.replace(tmp, OUT / f"{NAME}.3mf")
+    App.closeDocument(doc.Name)
 
 
 def main():
