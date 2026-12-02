@@ -15,16 +15,16 @@ import math
 import os
 from pathlib import Path
 
-# Desk thickness range per size. S from the reference sheet; L for a 70 mm desk.
-# Both span 30 mm, the reach of THREAD_L.
-SIZES = {"S": (10.0, 40.0), "L": (40.0, 70.0)}
+# Per size: desk thickness range, then W (part width, print height), T (spine and arm wall),
+# top and lower jaw reach. S keeps the small original jaws; L has 80 mm jaws, so it gets a
+# wider part and a thicker wall (bending ~ T^2). Both desk ranges span 30 mm, the reach of THREAD_L.
+SIZES = {
+    "S": ((10.0, 40.0), 26.0, 7.0, 40.0, 36.0),
+    "L": ((40.0, 70.0), 32.0, 10.0, 80.0, 80.0),
+}
 SIZE = os.environ.get("BAG_HOOK_SIZE", "S")
-DESK = SIZES[SIZE]
+DESK, W, T, TOP_JAW, LOW_JAW = SIZES[SIZE]
 NAME = f"bag-hook-{SIZE}"
-W = 32.0  # Part width (print height). Beefed up from 26 for the 80 mm jaws.
-T = 10.0  # Spine and arm wall. Beefed up from 7 for the 80 mm jaws (bending ~ T^2).
-TOP_JAW = 80.0  # Top jaw reach onto the desk.
-LOW_JAW = 80.0  # Lower jaw reach under the desk.
 SCREW_X = 22.0  # Screw axis, measured from the desk edge (x = 0).
 GAP = DESK[1] + 2.0  # Jaw gap: 2 mm over the largest desk so it still slides in.
 DROP = 18.0  # Spine below the lower jaw before the hook turns.
